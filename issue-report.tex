@@ -1,0 +1,597 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+
+\AtBeginDocument{%
+    \setlength{\parskip}{0pt}%
+    \setlength{\abovedisplayskip}{4pt plus 2pt minus 2pt}%
+    \setlength{\belowdisplayskip}{6pt plus 2pt minus 2pt}%
+    \setlength{\abovedisplayshortskip}{3pt plus 2pt minus 1pt}%
+    \setlength{\belowdisplayshortskip}{6pt plus 2pt minus 1pt}%
+}
+\setlist{
+    topsep=1pt,
+    partopsep=0pt,
+    itemsep=2pt,
+    parsep=0pt
+}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    urlcolor=blue
+}
+
+\lstdefinestyle{python}{
+    language=Python,
+    basicstyle=\ttfamily\small,
+    keywordstyle=\color{blue!75!black}\bfseries,
+    stringstyle=\color{orange!90!black},
+    commentstyle=\color{green!45!black},
+    morekeywords={True,False,None},
+    showstringspaces=false,
+    breaklines=true,
+    tabsize=4,
+    columns=fixed,
+    frame=single,
+    rulecolor=\color{gray!55},
+    backgroundcolor=\color{gray!5},
+    xleftmargin=1em,
+    xrightmargin=1em,
+    aboveskip=0.7em,
+    belowskip=0.7em
+}
+\lstnewenvironment{pythoncode}[1][]
+    {\lstset{style=python,#1}}
+    {}
+
+\title{\textbf{Issue Report: Incorrect Batch-Wise Convergence
+Criterion in Predictive Coding Dynamics}}
+\author{
+Kuangyu Chen\textsuperscript{1}
+\and
+Caozhe Bao\textsuperscript{2}
+}
+
+\date{}
+
+\begin{document}
+
+\footnotetext[1]{%
+Southern University of Science and Technology, Shenzhen, China. \texttt{chenky2026@mail.sustech.edu.cn} (ORCID \href{https://orcid.org/0009-0006-7349-1017}{0009-0006-7349-1017})}
+\footnotetext[2]{%
+College of Life Sciences, Sichuan University, Chengdu, China. \texttt{baocaozhe@stu.scu.edu.cn} (ORCID \href{https://orcid.org/0009-0000-4054-5863}{0009-0000-4054-5863})}
+
+\maketitle
+
+\vspace{0.5em}
+
+This note examines a mismatch between the convergence description for batched predictive coding inference in \textit{A Control-Theoretic Approximation to Predictive Coding Dynamics} and the stopping behaviour present in its associated codebase. The paper states a residual tolerance criterion for inference but does not specify aggregation over samples within a batch. The implementation terminates once the minimum residual across the batch satisfies the threshold, rather than requiring every sample to meet the tolerance. We contrast these two semantic interpretations and discuss the practical consequences for convergence dynamics.
+\section{Issue Location}
+
+The issue concerns the convergence-checking implementation
+in the code accompanying the paper
+\textit{A Control-Theoretic Approximation to Predictive Coding Dynamics} submitted to arXiv on 19 November 2026 (arXiv:2611.26319v1).
+
+The relevant locations are:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Paper, Appendix D.1:}
+    ``Hyperparameters,'' which specifies the dynamics
+    convergence tolerance for the MNIST and FashionMNIST
+    experiments.
+
+    \item \textbf{Paper, Appendix E, Table 1:}
+    Hyperparameter-sweep results for FashionMNIST.
+
+    \item \textbf{Code:}
+    \texttt{projectlib/dynamics.py}, function
+    \texttt{is\_converged()} (lines 205--233), together with
+    the integration loop in \texttt{run()} (lines 183--186);
+    specifically the branches handling batched execution.
+\end{itemize}
+
+The relevant implementation contains the following reductions:
+
+\begin{pythoncode}
+if nmodels > 1:
+    if batched:
+        return jnp.max(jnp.min(dist, axis=-1)) < tolerance
+    return jnp.max(dist) < tolerance
+else:
+    if batched:
+        return jnp.min(dist) < tolerance
+    return dist < tolerance
+\end{pythoncode}
+
+Both batched branches use a minimum reduction over samples
+before determining whether the dynamics have converged.
+
+\section{Description of the Problem}
+
+Let \(B\) denote the batch size, \(M\) the number of
+parallel models, and \(d_{m,i}\) the activation-change
+norm for model \(m\) and sample \(i\) between consecutive
+dynamics steps. Let \(\varepsilon\) denote the convergence
+tolerance.
+
+The quantity \texttt{dist} is indeed indexed by samples.
+In \texttt{is\_converged()}, the number of preserved leading
+axes is
+\texttt{leading\_axes = int(nmodels > 1) + int(batched)},
+and all remaining neuron and layer axes are summed out.
+Consequently \texttt{dist} has shape \((B,)\) in the
+single-model batched branch and \((M,B)\) in the
+multiple-model batched branch. The reductions
+\texttt{jnp.min(dist)} and \texttt{jnp.min(dist, axis=-1)}
+therefore operate on the batch axis.
+
+For a single model operating on a batch, the current
+implementation declares convergence if
+\[
+    \min_{1\leq i\leq B} d_i < \varepsilon.
+\]
+This is an existential condition: at least one sample
+satisfies the tolerance.
+
+However, if the batch is considered converged only when
+all samples satisfy the tolerance, the appropriate
+criterion is
+\[
+    \boxed{
+    \max_{1\leq i\leq B} d_i < \varepsilon
+    }.
+\]
+Equivalently, \(d_i < \varepsilon\) must hold for every
+sample \(i\).
+
+The same issue occurs in the multiple-model batched branch.
+The implementation uses
+\[
+    \max_{1\leq m\leq M}
+    \min_{1\leq i\leq B} d_{m,i}
+    < \varepsilon,
+\]
+which requires at least one converged sample for each model,
+rather than requiring every sample of every model to converge.
+
+The appropriate universal batch-wise condition is
+\[
+    \boxed{
+    \max_{\substack{1\leq m\leq M\\
+                    1\leq i\leq B}}
+    d_{m,i}
+    < \varepsilon
+    }.
+\]
+Equivalently, \(d_{m,i} < \varepsilon\) must hold for every
+pair \((m,i)\).
+
+Thus, the implemented reductions do not guarantee
+batch-wide convergence. The two non-batched branches
+(\texttt{jnp.max(dist)} for \(M>1\) and
+\texttt{dist < tolerance} for \(M=1\)) already use
+universal reductions and do not require modification.
+
+\section{Demonstration of the Error}
+
+Consider a batch containing two samples with activation-change
+norms
+\[
+    d_1 = 0.005,\qquad d_2 = 0.020,
+\]
+and a convergence tolerance of
+\[
+    \varepsilon = 0.01.
+\]
+The current implementation returns a converged status because
+\[
+    \min(d_1,d_2)
+    = 0.005 < 0.01.
+\]
+However, the second sample has not met the convergence
+criterion:
+\[
+    d_2 = 0.020 > 0.01.
+\]
+The batch-wide criterion would instead evaluate
+\[
+    \max(d_1,d_2)
+    = 0.020 > 0.01,
+\]
+and would correctly continue the dynamics.
+
+This counterexample establishes that the current implementation
+can terminate the dynamics while some samples remain
+above the specified convergence tolerance.
+
+\subsection{Numerical Illustration of the Effect on Step Count}
+
+To illustrate that the defect can change the number of
+integration steps by more than a small constant, we exercised
+the \texttt{run()} loop from the released code with a
+two-sample surrogate dynamics. Each sample relaxes towards
+an equilibrium \(v^{*}=0\) according to
+\(v_i(t) = \rho_i^{t}\), with
+\(\rho_1 = 0.5\) and \(\rho_2 = 0.98\), starting from
+\(v_i(0) = 1\). The per-sample change at step \(t\) is
+\(d_i(t) = \rho_i^{t-1}(1-\rho_i)\). We used
+\(\varepsilon = 0.01\), \texttt{min\_timesteps = 5},
+\texttt{max\_timesteps = 5000}, \texttt{nmodels = 1},
+and \texttt{batched = True}; the array operations were
+evaluated with NumPy in place of JAX, which was not
+available in the checking environment. This is an
+illustrative surrogate, not a rerun of the MNIST or
+FashionMNIST experiments. The corrected row uses the
+universal condition \texttt{jnp.max(dist) < tolerance};
+\texttt{jnp.all(dist < tolerance)} is equivalent for the
+non-negative quantities \(d_i\) considered here.
+
+\begin{center}
+\small
+\begin{tabular}{lcc}
+\hline
+Reduction & Stopping step \(t\) & Per-sample change \(d = (d_1,d_2)\) at termination \\
+\hline
+\texttt{jnp.min(dist)} (current) & 7 & \((0.0078,\,0.0177)\) \\
+\texttt{jnp.max(dist)} (corrected) & 36 & \((\approx 0,\,0.00986)\) \\
+\hline
+\end{tabular}
+\end{center}
+
+Under the current criterion, the fast sample satisfies the
+tolerance at \(t=7\), so the whole batch is declared
+converged. At that point the slow sample still has a
+per-step change of \(d_2 \approx 0.0177 > \varepsilon\),
+and its activity remains at
+\(\lvert v_2\rvert \approx 0.868\), i.e., about \(87\%\)
+of its initial displacement from equilibrium is still
+present. Under the batch-wide criterion, integration
+continues until \(t=36\), roughly five times as many
+steps.
+
+The corrected run also terminates while
+\(\lvert v_2\rvert \approx 0.483\), because the tolerance
+is defined on the step-to-step change rather than on the
+distance to the fixed point. This is a property of the
+convergence criterion itself, not of the reduction error.
+The illustration therefore supports only the claim that
+the number of dynamics iterations can be substantially
+insufficient under the current implementation; it does
+not establish that the corrected criterion reaches the
+true fixed point, nor does it quantify the effect on the
+paper's reported accuracies.
+
+\subsection{Probe on the Released Model}
+
+\begin{sloppypar}
+\raggedright
+We additionally exercised the released \texttt{run()} loop on the
+released model architecture (\texttt{MLP([784,256,256,10])}, \texttt{tanh},
+activities constructed with \texttt{nnx.vmap} as in
+\texttt{train-pcn.py}), with \texttt{nmodels=1},
+\texttt{batched=True}, \texttt{learn=False}, \(\tau=30\),
+\(\varepsilon=10^{-2}\), \texttt{min\_timesteps=5},
+\texttt{max\_timesteps=5000} and \texttt{tolerance\_style="norm"}.
+Baseline and corrected conditions were paired on identical weights,
+initial activities and input batches. The corrected condition used
+\texttt{jnp.all(dist $<$ tolerance)}, equivalent to
+\texttt{jnp.max(dist) $<$ tolerance} for the non-negative quantities
+considered here. Across 12 paired runs on MNIST and FashionMNIST with 2
+seeds and \(B=1024\), the median stopping step was
+\(t_{\mathrm{baseline}}=217\) on MNIST and \(218\) on FashionMNIST, and
+\(t_{\mathrm{corrected}}=269.5\) on MNIST and \(274\) on FashionMNIST;
+the paired difference had median 53.0 (range 47 to 65). At baseline
+termination, a median fraction 0.9990234375 of samples still exceeded
+the tolerance on both datasets, while the corrected condition terminated
+with 0.0 on both.
+
+This probe measures only the number of dynamics steps and the
+per-sample activation-change norms at termination under untrained
+weights and \texttt{learn=False}. It does not quantify any effect on
+training updates, evaluation accuracy, or the empirical conclusions
+of the paper; that requires the controlled full-training reruns
+listed in the recommendations below. It does not replace the
+surrogate illustration above.
+
+\noindent\textbf{Provenance.} Backend cpu (\texttt{[CpuDevice(id=0)]});
+Python 3.11.9 (macOS-27.3-arm64-arm-64bit);
+JAX 0.5.3, jaxlib 0.5.3, Flax 0.10.5, NumPy 2.2.4;
+seeds [0, 1]; datasets MNIST and FashionMNIST;
+command \texttt{.venv/bin/python tier0\_cpu.py --data mnist,fashionmnist --seeds 0,1 --batches 3};
+sha256 of \texttt{tier0\_cpu.py} 6296e61f44915acb3eb0ea422ad034a17fa03dac917adcd3211e91b7f1659c1d
+and of the released \texttt{dynamics.py}
+aaa5909dbde53f14ca1028a6459228a95c8c494679d5ca6e3b9deb89cbfd8dcd;
+total wall time 16.13 s.
+\end{sloppypar}
+
+\section{Relevance to the Reported Experiments}
+
+Appendix D.1 specifies a default dynamics convergence
+tolerance of \(10^{-2}\) for MNIST and FashionMNIST.
+
+The MNIST and FashionMNIST task configurations use a batch
+size of \(1024\) and a single model. The batch-wise
+execution flag is enabled for the reported batch-based
+training and evaluation paths, since it is set as
+\texttt{batched = (batch\_size >= 1)}. Because this flag is
+also true for \(B=1\), note that the defect has no effect
+in that case: the minimum and maximum then coincide.
+Other task overrides (CIFAR-10: \(64\), EMNIST: \(256\))
+also enable the batched flag, but are not used in the
+results reported in the paper.
+
+The default minimum number of dynamics steps is five
+(\texttt{configs/main.yaml}); some sweep configurations
+override this value. Consequently, when the erroneous
+convergence condition is satisfied after the minimum
+number of steps, the integration loop may terminate
+without requiring all samples to have converged.
+
+For large batches the effect is amplified. If each sample
+independently satisfies the tolerance with probability
+\(p\), then
+\[
+    \Pr\!\left[\min_i d_i < \varepsilon\right]
+    = 1-(1-p)^{B},
+    \qquad
+    \Pr\!\left[\max_i d_i < \varepsilon\right]
+    = p^{B}.
+\]
+For the illustrative values \(p=0.01\) and \(B=1024\),
+these probabilities are approximately \(0.999966\) and
+\(10^{-2048}\), respectively. This is an independence
+model, not a measurement of the actual dynamics. Under
+this illustrative model, the probability that at least
+one sample satisfies the tolerance increases rapidly
+with batch size. This highlights the potential for the
+minimum-based criterion to trigger early termination in
+large batches.
+
+\subsection{Affected and Unaffected Code Paths}
+
+The affected paths are the batched calls to \texttt{run()}
+in \texttt{train-pcn.py} and
+\texttt{train-approx-pc.py}. They cover:
+\begin{itemize}[leftmargin=*]
+    \item Training: \texttt{run\_sample} and
+    \texttt{runs\_with\_nudges}.
+    \item Fixed-point initialization:
+    \texttt{initialize\_to\_fp}.
+    \item Prediction: \texttt{test\_sample} and
+    \texttt{test\_epoch}.
+\end{itemize}
+The batch-based image-classification results, including the
+learning curves and the hyperparameter sweeps of Appendix E,
+are therefore produced through the affected routine.
+
+The experiments behind Figures 2--6
+(\texttt{linear-experiment.py},
+\texttt{nonlinear-experiment.py}, and
+\texttt{nudging-experiment.py}) call \texttt{run()}
+without setting \texttt{batched} or \texttt{nmodels}.
+They therefore use the default values
+\texttt{batched = False} and \texttt{nmodels = 1}, which
+select the scalar branch \texttt{dist < tolerance}; they
+are unaffected. The theoretical results of Appendices A--C
+are likewise unaffected.
+
+This issue is therefore relevant to the batch-based
+image-classification experiments, rather than being
+restricted to an unused code path, while remaining
+confined to those paths.
+
+\section{Potential Impact on Experimental Results}
+
+The incorrect convergence criterion may cause dynamics
+to terminate prematurely whenever at least one sample
+satisfies the tolerance while other samples do not.
+
+This may affect the experiments in the following ways:
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Incomplete relaxation.}
+    Some samples may retain substantial activation changes
+    at the end of the integration process.
+    A single-batch probe on the released model observed a median
+    fraction \(0.9990234375\) of samples still above tolerance at
+    baseline termination, under untrained weights and
+    \texttt{learn=False}.
+
+    \item \textbf{Altered learning updates.}
+    Parameter updates computed from activities that have
+    not fully converged may differ from those obtained
+    under the intended convergence criterion.
+
+    \item \textbf{Affected training trajectories.}
+    The number of integration steps, nudging behavior,
+    and subsequent weight updates may change.
+    In the paired single-batch probe, the median difference in
+    stopping steps was 53.0; this does not extrapolate to training.
+
+    \item \textbf{Affected evaluation results.}
+    Since the same convergence routine is used in relevant
+    batch-based evaluation paths, predictions may also be
+    generated from incompletely relaxed activities.
+
+    \item \textbf{Potential impact on reported metrics.}
+    Training dynamics and evaluation accuracy may be affected,
+    including the results of the hyperparameter sweeps
+    reported in Appendix E.
+\end{enumerate}
+The magnitude and direction of these effects cannot be
+determined from static inspection or single-batch dynamics probes alone.
+
+The existence of the implementation defect is established,
+but the extent to which it changes the reported experimental
+results remains to be quantified through controlled reruns.
+
+\section{Likely Cause}
+
+The likely cause is an incorrect reduction operator
+in the batch-wise convergence check.
+
+The implementation appears to distinguish between
+single-model and multiple-model execution, but both
+batched branches use a minimum reduction over samples.
+This suggests that the batch dimension may have been
+treated as an existential convergence condition,
+rather than requiring convergence across the entire batch.
+
+The available code snapshot contains no version-control
+history, so it establishes the behavior but does not
+establish the developer's original intention or the
+historical reason for this implementation.
+
+\section{Recommended Corrections}
+
+\subsection{Correct the Batch-Wise Convergence Criterion}
+
+We recommend a single universal condition in both
+batched branches. For the single-model batched branch,
+replace
+
+\begin{pythoncode}
+return jnp.min(dist) < tolerance
+\end{pythoncode}
+
+with
+
+\begin{pythoncode}
+return jnp.all(dist < tolerance)
+\end{pythoncode}
+
+For the multiple-model batched branch, replace
+
+\begin{pythoncode}
+return jnp.max(jnp.min(dist, axis=-1)) < tolerance
+\end{pythoncode}
+
+with the same expression:
+
+\begin{pythoncode}
+return jnp.all(dist < tolerance)
+\end{pythoncode}
+
+Here \texttt{dist} has shape \((B,)\) in the first branch
+and \((M,B)\) in the second, so \texttt{jnp.all} covers
+every sample and, where present, every model. This
+condition states directly that the batch is converged
+only when every element satisfies the tolerance.
+
+An equivalent maximum-based form is
+
+\begin{pythoncode}
+return jnp.max(dist) < tolerance
+\end{pythoncode}
+
+which gives identical results for the non-negative
+quantities in \texttt{dist}, but expresses the universal
+condition less explicitly. Using one shared expression
+in both branches also avoids applying different
+semantics to the single-model and multiple-model cases.
+
+The single-model batched branch of this fix was exercised in the
+paired probe of Section 3.2; the multiple-model branch was not tested
+there.
+
+\subsection{Add Regression Tests}
+
+The following cases should be tested:
+\begin{itemize}[leftmargin=*]
+    \item All samples below tolerance:
+    the function should return \texttt{True}.
+
+    \item Only some samples below tolerance:
+    the function should return \texttt{False}.
+
+    \item No samples below tolerance:
+    the function should return \texttt{False}.
+
+    \item Batch size equal to one:
+    the result should remain consistent with the scalar
+    convergence criterion.
+
+    \item Multiple models with partially converged batches:
+    the function should return \texttt{False} unless
+    every sample of every model satisfies the tolerance.
+\end{itemize}
+
+A partially converged batch was observed at baseline termination
+in the paired probe of Section 3.2.
+
+For example, given
+\[
+    d = [0.005,\,0.020],
+    \qquad
+    \varepsilon = 0.01,
+\]
+the expected batch-wide result is
+\[
+    \texttt{is\_converged} = \texttt{False}.
+\]
+\subsection{Re-evaluate the Affected Experiments}
+
+The authors should rerun the affected batch-based
+training and evaluation experiments using the corrected
+criterion.
+
+The comparison should use identical seeds and
+hyperparameter settings wherever possible and report:
+\begin{itemize}[leftmargin=*]
+    \item Integration steps per batch (partially covered by the
+    paired probe of Section 3.2);
+    \item Per-sample activation-change norms at termination
+    (partially covered by the paired probe of Section 3.2);
+    \item Number of nudging stages, where applicable;
+    \item Training and test learning curves;
+    \item Final test accuracy and variation across seeds;
+    \item Results of the hyperparameter sweeps in Appendix E;
+    \item The \texttt{min\_timesteps} setting used in each
+    sweep, since some sweeps override the default of five.
+\end{itemize}
+The original and corrected implementations should be
+compared directly to quantify the impact of the defect
+on the reported results.
+
+\section{Conclusion}
+
+The examined implementation contains a demonstrable
+batch-wise convergence-checking defect.
+
+In both single-model and multiple-model batched execution,
+the code uses a minimum reduction over samples.
+Consequently, a batch may be declared converged even
+when some samples have not satisfied the specified
+dynamics convergence tolerance.
+
+The batch-wise convergence criterion should be corrected
+to require all relevant samples, and all relevant models,
+to satisfy the tolerance.
+
+This defect is relevant to the batch-based image-classification
+training and evaluation paths used in the reported experiments.
+It may therefore affect the dynamics, learning updates,
+and experimental metrics.
+
+Nevertheless, the magnitude of its impact on the paper's
+empirical conclusions has not yet been established.
+Controlled reruns using the corrected implementation
+are required before determining whether the reported
+results are materially affected.
+A paired single-batch probe on the released model observed median
+stopping steps of 217 (baseline) and 269.5 (corrected) on MNIST,
+and 218 (baseline) and 274 (corrected) on FashionMNIST, under
+untrained weights and \texttt{learn=False}; this does not quantify accuracy.
+The status of this issue
+is therefore a confirmed implementation defect with
+unresolved empirical impact; it does not, by itself,
+invalidate the reported conclusions.
+
+\section*{Note on Interpretation}
+While the implementation discrepancy described here is empirically identifiable, we recognize that we may have misinterpreted the intended convergence semantics for predictive coding inference laid out in the original work. It remains possible that the min-based stopping rule over a batch, as implemented in the associated codebase, represented a deliberate choice for this inference procedure, which was not fully documented alongside the stated tolerance. Independent re-examination by the original authors is therefore the definitive route to resolve this ambiguity.
+
+\end{document}

@@ -1,0 +1,44 @@
+{
+  "mnist|baseline": {
+    "hit_max": 0,
+    "n": 6,
+    "t_median": 217.0,
+    "t_p90": 218.0,
+    "t_max": 218,
+    "frac_over_tol_median": 0.9990234375,
+    "wall_s_total": 3.25
+  },
+  "mnist|fixed": {
+    "hit_max": 0,
+    "n": 6,
+    "t_median": 269.5,
+    "t_p90": 272.5,
+    "t_max": 274,
+    "frac_over_tol_median": 0.0,
+    "wall_s_total": 3.73
+  },
+  "fashionmnist|baseline": {
+    "hit_max": 0,
+    "n": 6,
+    "t_median": 218.0,
+    "t_p90": 221.0,
+    "t_max": 223,
+    "frac_over_tol_median": 0.9990234375,
+    "wall_s_total": 2.82
+  },
+  "fashionmnist|fixed": {
+    "hit_max": 0,
+    "n": 6,
+    "t_median": 274.0,
+    "t_p90": 278.0,
+    "t_max": 280,
+    "frac_over_tol_median": 0.0,
+    "wall_s_total": 3.63
+  },
+  "_paired_t_diff_fixed_minus_baseline": {
+    "n": 12,
+    "min": 47,
+    "median": 53.0,
+    "max": 65
+  }
+}

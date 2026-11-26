@@ -1,0 +1,26 @@
+{
+  "synthetic|baseline": {
+    "hit_max": 0,
+    "n": 1,
+    "t_median": 212.0,
+    "t_p90": 212.0,
+    "t_max": 212,
+    "frac_over_tol_median": 0.9990234375,
+    "wall_s_total": 0.75
+  },
+  "synthetic|fixed": {
+    "hit_max": 0,
+    "n": 1,
+    "t_median": 260.0,
+    "t_p90": 260.0,
+    "t_max": 260,
+    "frac_over_tol_median": 0.0,
+    "wall_s_total": 0.58
+  },
+  "_paired_t_diff_fixed_minus_baseline": {
+    "n": 1,
+    "min": 48,
+    "median": 48.0,
+    "max": 48
+  }
+}

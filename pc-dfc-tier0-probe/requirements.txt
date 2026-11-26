@@ -1,0 +1,12 @@
+# Minimal CPU-only dependency set for tier0_cpu.py
+# Do NOT run `uv sync` on the original pyproject.toml: it declares
+# jax[cuda12]>=0.5.3 for linux and would pull CUDA wheels on Linux.
+jax>=0.5.3
+jaxlib>=0.5.3
+flax>=0.10.5
+optax>=0.2.4
+numpy
+
+# Optional: only needed for --data mnist / fashionmnist (pulls torch).
+# Skip it if you only run the synthetic check.
+torchvision>=0.21.0
